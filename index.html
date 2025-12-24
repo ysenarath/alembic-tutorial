@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Alembic: Interactive Database Migrations</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f5f5f4; /* stone-100 */
+        }
+        
+        pre, code {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .chart-container {
+            position: relative;
+            width: 100%;
+            max-width: 600px; 
+            margin-left: auto; 
+            margin-right: auto;
+            height: 300px;
+            max-height: 400px;
+        }
+        
+        /* Custom Scrollbar for Terminal */
+        .terminal-scroll::-webkit-scrollbar {
+            width: 8px;
+        }
+        .terminal-scroll::-webkit-scrollbar-track {
+            background: #1c1917; 
+        }
+        .terminal-scroll::-webkit-scrollbar-thumb {
+            background: #44403c; 
+            border-radius: 4px;
+        }
+
+        .step-active {
+            border-left: 4px solid #0d9488; /* teal-600 */
+            background-color: #ffffff;
+        }
+        
+        .step-inactive {
+            border-left: 4px solid transparent;
+            color: #78716c;
+        }
+
+        .fade-in {
+            animation: fadeIn 0.5s ease-in;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body class="text-stone-800 h-screen flex flex-col overflow-hidden">
+
+    <!-- Chosen Palette: Warm Neutrals (Stone) with Teal Accents. This creates a calm, professional engineering environment, reducing cognitive load while learning complex CLI tools. -->
+
+    <!-- Application Structure Plan: 
+         Structure: Dashboard Layout with Split View.
+         - Left Column: Contextual Navigation (Timeline of steps). Allows users to see where they are in the process.
+         - Center Column: Main Learning Content. Displays the core explanation and code snippets from the report.
+         - Right Column: Interactive Feedback Loop. Contains a "Virtual Terminal" to simulate the CLI nature of Alembic and a "Schema State" chart to visualize the abstract concept of database growth.
+         - Logic: The user progresses linearly through the "Story" of setting up Alembic. Each step updates the terminal output and the chart data to reinforce the cause-and-effect relationship of the commands.
+    -->
+
+    <!-- Visualization & Content Choices:
+         1. Virtual Terminal (HTML/JS): Alembic is a CLI tool. A static text block is boring. A typing-effect terminal engages the user and builds muscle memory for commands.
+         2. Schema Growth Chart (Chart.js): A Line/Scatter chart showing "Database Version" vs "Schema Complexity". Goal: Inform & Organize. Justification: Helps visualize that migrations are a timeline of events.
+         3. File Tree (HTML/CSS): Visualizes the output of 'alembic init'. Goal: Organize. Justification: Beginners often get lost in file structures; a visual tree is clearer than text.
+         4. Interactive Cheatsheet (HTML/JS): A searchable table. Goal: Organize. Justification: Quick reference for users who have finished the tutorial.
+    -->
+
+    <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+
+    <!-- Header -->
+    <header class="bg-white border-b border-stone-200 h-16 flex items-center justify-between px-6 shrink-0 z-10 shadow-sm">
+        <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-teal-600 rounded flex items-center justify-center text-white font-bold text-lg">A</div>
+            <h1 class="text-xl font-bold tracking-tight text-stone-800">Alembic Interactive Guide</h1>
+        </div>
+        <div class="text-sm text-stone-500 hidden md:block">
+            Step <span id="current-step-display">1</span> of <span id="total-steps-display">7</span>
+        </div>
+        <button onclick="toggleCheatsheet()" class="bg-stone-100 hover:bg-stone-200 text-stone-700 px-4 py-2 rounded-md text-sm font-medium transition-colors">
+            View Cheatsheet
+        </button>
+    </header>
+
+    <!-- Main Layout -->
+    <div class="flex-1 flex flex-col md:flex-row overflow-hidden">
+        
+        <!-- Sidebar Navigation -->
+        <nav class="w-full md:w-64 bg-stone-50 border-r border-stone-200 overflow-y-auto shrink-0 md:block hidden">
+            <div class="p-4">
+                <h3 class="text-xs font-semibold text-stone-500 uppercase tracking-wider mb-4">Migration Lifecycle</h3>
+                <ul id="step-nav" class="space-y-1">
+                    <!-- Nav items generated by JS -->
+                </ul>
+            </div>
+        </nav>
+
+        <!-- Main Content Area -->
+        <main class="flex-1 flex flex-col md:flex-row overflow-hidden relative">
+            
+            <!-- Learning Pane (Center) -->
+            <div class="flex-1 overflow-y-auto p-6 md:p-10 bg-white" id="content-pane">
+                <div id="dynamic-content" class="max-w-2xl mx-auto fade-in">
+                    <!-- Content injected by JS -->
+                </div>
+                
+                <!-- Navigation Buttons -->
+                <div class="max-w-2xl mx-auto mt-12 flex justify-between pt-6 border-t border-stone-100">
+                    <button id="prev-btn" class="text-stone-500 hover:text-stone-800 font-medium px-4 py-2 rounded disabled:opacity-30" disabled>
+                        &larr; Previous
+                    </button>
+                    <button id="next-btn" class="bg-teal-600 hover:bg-teal-700 text-white font-medium px-6 py-2 rounded shadow-sm transition-transform active:scale-95">
+                        Next Step &rarr;
+                    </button>
+                </div>
+            </div>
+
+            <!-- Context Pane (Right: Terminal & Visuals) -->
+            <div class="w-full md:w-96 bg-stone-900 text-stone-300 flex flex-col border-l border-stone-700 shrink-0 h-[40vh] md:h-auto">
+                
+                <!-- Virtual Terminal -->
+                <div class="flex-1 flex flex-col min-h-0">
+                    <div class="bg-stone-800 px-4 py-2 text-xs font-mono text-stone-400 flex justify-between items-center border-b border-stone-700">
+                        <span>Terminal</span>
+                        <span class="w-2 h-2 rounded-full bg-green-500"></span>
+                    </div>
+                    <div id="terminal-output" class="flex-1 p-4 font-mono text-sm overflow-y-auto terminal-scroll break-all whitespace-pre-wrap">
+                        <!-- Typewriter output -->
+                    </div>
+                </div>
+
+                <!-- Database State Visualizer -->
+                <div class="h-1/2 bg-stone-800 border-t border-stone-700 p-4 flex flex-col">
+                    <div class="text-xs font-semibold text-stone-400 mb-2 uppercase tracking-wide">Database State & History</div>
+                    <div class="flex-1 w-full flex items-center justify-center bg-stone-900 rounded-lg p-2">
+                        <div class="chart-container">
+                            <canvas id="dbChart"></canvas>
+                        </div>
+                    </div>
+                    <div class="mt-2 text-xs text-center text-stone-500">
+                        Version Control for your Schema
+                    </div>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <!-- Cheatsheet Modal Overlay -->
+    <div id="cheatsheet-modal" class="fixed inset-0 bg-stone-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-4xl h-[80vh] flex flex-col overflow-hidden">
+            <div class="p-6 border-b border-stone-200 flex justify-between items-center bg-stone-50">
+                <div>
+                    <h2 class="text-2xl font-bold text-stone-800">Alembic Cheatsheet</h2>
+                    <p class="text-stone-500 text-sm">Quick reference for common commands.</p>
+                </div>
+                <button onclick="toggleCheatsheet()" class="text-stone-400 hover:text-stone-600 text-2xl font-bold">&times;</button>
+            </div>
+            <div class="p-6 overflow-y-auto flex-1 bg-stone-50">
+                <input type="text" id="cs-search" placeholder="Search commands..." class="w-full mb-6 px-4 py-3 border border-stone-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-sm text-lg">
+                <div class="overflow-x-auto rounded-lg border border-stone-200 shadow-sm bg-white">
+                    <table class="w-full text-left text-sm text-stone-600">
+                        <thead class="bg-stone-100 text-stone-800 uppercase text-xs font-bold">
+                            <tr>
+                                <th class="px-6 py-3 border-b border-stone-200">Command</th>
+                                <th class="px-6 py-3 border-b border-stone-200">Description</th>
+                            </tr>
+                        </thead>
+                        <tbody id="cs-table-body" class="divide-y divide-stone-100">
+                            <!-- Populated by JS -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Data & Content ---
+        
+        const steps = [
+            {
+                id: 'intro',
+                title: 'Introduction',
+                shortTitle: 'Intro',
+                content: `
+                    <h2 class="text-3xl font-bold text-stone-900 mb-4">Getting Started with Alembic</h2>
+                    <p class="text-lg text-stone-600 mb-6 leading-relaxed">
+                        Alembic is to your <strong>database</strong> what Git is to your <strong>code</strong>. It provides version control for your schema, allowing you to add tables, modify columns, and track changes safely over time.
+                    </p>
+                    <div class="bg-amber-50 border-l-4 border-amber-400 p-4 mb-6">
+                        <p class="text-amber-800 text-sm">
+                            <strong>Why use it?</strong> Without migrations, you have to manually execute SQL scripts to update your database. If you forget one, your application crashes. Alembic automates this.
+                        </p>
+                    </div>
+                    <p class="text-stone-600">Click <strong>Next Step</strong> to begin setting up your environment.</p>
+                `,
+                terminal: `user@project:~$ echo "Ready to start..."`,
+                chartData: { x: 0, y: 0, r: 5 },
+                dbState: 'Empty'
+            },
+            {
+                id: 'install',
+                title: 'Step 1: Installation',
+                shortTitle: '1. Install',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Install the Libraries</h2>
+                    <p class="text-stone-600 mb-4">First, we need to install <code>alembic</code> and <code>sqlalchemy</code>. It is best practice to work inside a virtual environment.</p>
+                    <div class="bg-stone-800 text-stone-100 rounded-lg p-4 font-mono text-sm mb-4 shadow-inner">
+                        <span class="text-green-400">$</span> pip install alembic sqlalchemy
+                    </div>
+                    <p class="text-stone-500 text-sm">This downloads the necessary packages to your Python environment.</p>
+                `,
+                terminal: `user@project:~$ pip install alembic sqlalchemy\nDownloading alembic...\nDownloading sqlalchemy...\nSuccessfully installed alembic sqlalchemy`,
+                chartData: { x: 1, y: 0, r: 5 },
+                dbState: 'Libraries Loaded'
+            },
+            {
+                id: 'init',
+                title: 'Step 2: Initialize Alembic',
+                shortTitle: '2. Init',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Initialize the Environment</h2>
+                    <p class="text-stone-600 mb-4">Navigate to your project folder and run the initialization command. This scaffolds the directory structure.</p>
+                    <div class="bg-stone-800 text-stone-100 rounded-lg p-4 font-mono text-sm mb-6 shadow-inner">
+                        <span class="text-green-400">$</span> alembic init alembic
+                    </div>
+                    <h3 class="text-lg font-bold text-stone-800 mb-2">What was created?</h3>
+                    <ul class="space-y-2 mb-4">
+                        <li class="flex items-start gap-2 bg-white border border-stone-200 p-3 rounded-lg">
+                            <span class="text-xl">📄</span>
+                            <div>
+                                <span class="font-bold text-stone-800">alembic.ini</span>
+                                <p class="text-xs text-stone-500">Configuration file (DB connection strings, logging).</p>
+                            </div>
+                        </li>
+                        <li class="flex items-start gap-2 bg-white border border-stone-200 p-3 rounded-lg">
+                            <span class="text-xl">📂</span>
+                            <div>
+                                <span class="font-bold text-stone-800">alembic/</span>
+                                <p class="text-xs text-stone-500">Folder containing <code>env.py</code> (script runner) and <code>versions/</code> (migration files).</p>
+                            </div>
+                        </li>
+                    </ul>
+                `,
+                terminal: `user@project:~$ alembic init alembic\nCreating directory /project/alembic ... done\nCreating directory /project/alembic/versions ... done\nGenerating /project/alembic.ini ... done\nGenerating /project/alembic/env.py ... done\nGenerating /project/alembic/script.py.mako ... done\nPlease edit configuration/connection/logging settings in 'alembic.ini' before proceeding.`,
+                chartData: { x: 2, y: 1, r: 8 },
+                dbState: 'Scaffolded'
+            },
+            {
+                id: 'config',
+                title: 'Step 3: Configure Database',
+                shortTitle: '3. Config',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Connect to Database</h2>
+                    <p class="text-stone-600 mb-4">We need to tell Alembic where the database is located. Open <code>alembic.ini</code> and find the <code>sqlalchemy.url</code> line.</p>
+                    
+                    <div class="mb-4">
+                        <div class="flex justify-between text-xs uppercase tracking-wide text-stone-500 font-bold mb-1">
+                            <span>alembic.ini</span>
+                            <span>Editor</span>
+                        </div>
+                        <div class="bg-white border border-stone-300 rounded-lg p-4 font-mono text-sm text-stone-700 shadow-sm">
+                            <div class="text-stone-400"># ... lines of config ...</div>
+                            <div class="bg-red-50 text-red-700 line-through decoration-red-500/50">sqlalchemy.url = driver://user:pass@localhost/dbname</div>
+                            <div class="bg-green-50 text-green-700 font-bold">sqlalchemy.url = sqlite:///example.db</div>
+                            <div class="text-stone-400"># ... more lines ...</div>
+                        </div>
+                    </div>
+                    <p class="text-stone-500 text-sm">For this guide, we are using a simple SQLite file named <code>example.db</code>.</p>
+                `,
+                terminal: `user@project:~$ vim alembic.ini\n[Editing configuration...]\nSaved alembic.ini`,
+                chartData: { x: 3, y: 2, r: 8 },
+                dbState: 'Configured'
+            },
+            {
+                id: 'env',
+                title: 'Step 4: The Crucial Setup',
+                shortTitle: '4. Env Setup',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Linking Code to Alembic</h2>
+                    <p class="text-stone-600 mb-4">
+                        This is the step most beginners miss. You must edit <code>alembic/env.py</code> so Alembic can "see" your SQLAlchemy models.
+                    </p>
+                    <p class="text-stone-600 mb-4">
+                        Assuming you have a <code>models.py</code> with a <code>Base</code> and a <code>User</code> class, you need to import them inside <code>env.py</code>.
+                    </p>
+                    
+                     <div class="mb-4">
+                        <div class="flex justify-between text-xs uppercase tracking-wide text-stone-500 font-bold mb-1">
+                            <span>alembic/env.py</span>
+                        </div>
+                        <div class="bg-stone-900 text-stone-100 rounded-lg p-4 font-mono text-sm shadow-md overflow-x-auto">
+                            <span class="text-stone-500"># Add path to find models.py</span><br>
+                            <span class="text-purple-400">import</span> sys, os<br>
+                            sys.path.<span class="text-blue-400">insert</span>(0, os.<span class="text-blue-400">getcwd</span>())<br><br>
+                            <span class="text-stone-500"># Import your Base</span><br>
+                            <span class="text-purple-400">from</span> models <span class="text-purple-400">import</span> Base<br><br>
+                            <span class="text-stone-500"># Change target_metadata</span><br>
+                            <span class="text-red-400 line-through opacity-50">target_metadata = None</span><br>
+                            <span class="text-green-400">target_metadata = Base.metadata</span>
+                        </div>
+                    </div>
+                `,
+                terminal: `user@project:~$ vim alembic/env.py\n[Importing Base...]\n[Setting target_metadata...]\nSaved alembic/env.py`,
+                chartData: { x: 4, y: 3, r: 10 },
+                dbState: 'Linked'
+            },
+            {
+                id: 'revision',
+                title: 'Step 5: Generate Migration',
+                shortTitle: '5. Generate',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Create the Script</h2>
+                    <p class="text-stone-600 mb-4">Now that Alembic "sees" the models, let's create a migration script to generate the <code>users</code> table.</p>
+                    <div class="bg-stone-800 text-stone-100 rounded-lg p-4 font-mono text-sm mb-4 shadow-inner">
+                        <span class="text-green-400">$</span> alembic revision --autogenerate -m "create users table"
+                    </div>
+                    <div class="grid grid-cols-1 gap-2 text-sm text-stone-600">
+                        <div class="flex items-center gap-2">
+                            <span class="font-mono bg-stone-200 px-1 rounded">--autogenerate</span>
+                            <span>Compares your Code vs. Database to detect changes.</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="font-mono bg-stone-200 px-1 rounded">-m</span>
+                            <span>Adds a commit message describing the change.</span>
+                        </div>
+                    </div>
+                `,
+                terminal: `user@project:~$ alembic revision --autogenerate -m "create users table"\nINFO  [alembic.runtime.migration] Context impl SQLiteImpl.\nINFO  [alembic.runtime.migration] Will assume non-transactional DDL.\nINFO  [alembic.autogenerate.compare] Detected added table 'users'\n  Generating /project/alembic/versions/a1b2c3d4_create_users_table.py ... done`,
+                chartData: { x: 5, y: 5, r: 15 },
+                dbState: 'Script Ready'
+            },
+            {
+                id: 'apply',
+                title: 'Step 6: Apply Migration',
+                shortTitle: '6. Apply',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">Upgrade the Database</h2>
+                    <p class="text-stone-600 mb-4">The script exists in the <code>versions/</code> folder, but the database is still empty. We must apply the change.</p>
+                    <div class="bg-stone-800 text-stone-100 rounded-lg p-4 font-mono text-sm mb-4 shadow-inner">
+                        <span class="text-green-400">$</span> alembic upgrade head
+                    </div>
+                    <p class="text-stone-600 mb-4">
+                        <code>head</code> refers to the latest revision. Alembic will run all pending scripts to bring the DB up to date.
+                    </p>
+                    <div class="p-4 bg-teal-50 border border-teal-200 rounded text-teal-800 text-sm font-semibold">
+                        ✓ Success! The table 'users' now exists in your SQLite file.
+                    </div>
+                `,
+                terminal: `user@project:~$ alembic upgrade head\nINFO  [alembic.runtime.migration] Context impl SQLiteImpl.\nINFO  [alembic.runtime.migration] Will assume non-transactional DDL.\nINFO  [alembic.runtime.migration] Running upgrade -> a1b2c3d4, create users table\nDONE`,
+                chartData: { x: 6, y: 8, r: 20 },
+                dbState: 'Table Created'
+            },
+            {
+                id: 'workflow',
+                title: 'Step 7: The Workflow Loop',
+                shortTitle: '7. Workflow',
+                content: `
+                    <h2 class="text-2xl font-bold text-stone-900 mb-4">The Development Cycle</h2>
+                    <p class="text-stone-600 mb-6">This is the standard loop you will repeat for the life of your project:</p>
+                    
+                    <div class="relative pl-8 border-l-2 border-stone-200 space-y-8">
+                        <div class="relative">
+                            <span class="absolute -left-[41px] bg-white border-2 border-teal-500 rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold text-teal-600">1</span>
+                            <h3 class="font-bold text-stone-800">Modify Models</h3>
+                            <p class="text-sm text-stone-500">Edit python files (e.g., add ` + "`email`" + ` column).</p>
+                        </div>
+                        <div class="relative">
+                            <span class="absolute -left-[41px] bg-white border-2 border-teal-500 rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold text-teal-600">2</span>
+                            <h3 class="font-bold text-stone-800">Generate Script</h3>
+                            <code class="text-xs bg-stone-100 p-1">alembic revision --autogenerate -m "msg"</code>
+                        </div>
+                        <div class="relative">
+                            <span class="absolute -left-[41px] bg-white border-2 border-teal-500 rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold text-teal-600">3</span>
+                            <h3 class="font-bold text-stone-800">Review & Apply</h3>
+                            <code class="text-xs bg-stone-100 p-1">alembic upgrade head</code>
+                        </div>
+                    </div>
+                    
+                    <div class="mt-8 text-center">
+                        <p class="text-stone-600 mb-2">You have completed the tutorial!</p>
+                        <button onclick="toggleCheatsheet()" class="text-teal-600 font-bold hover:underline">Open Cheatsheet &rarr;</button>
+                    </div>
+                `,
+                terminal: `user@project:~$ # Modify code...\nuser@project:~$ alembic revision --autogenerate -m "add email"\nuser@project:~$ alembic upgrade head\n... Cycle complete.`,
+                chartData: { x: 7, y: 12, r: 25 },
+                dbState: 'Cycle Active'
+            }
+        ];
+
+        const cheatSheetData = [
+            { cmd: "alembic init <name>", desc: "Initializes a new Alembic environment." },
+            { cmd: "alembic revision -m \"msg\"", desc: "Creates an empty revision script manually." },
+            { cmd: "alembic revision --autogenerate", desc: "Creates a revision script based on model changes." },
+            { cmd: "alembic upgrade head", desc: "Runs all migrations to update the DB to the latest version." },
+            { cmd: "alembic downgrade -1", desc: "Undoes the last migration (goes back one step)." },
+            { cmd: "alembic history", desc: "Shows the list of all migration scripts in order." },
+            { cmd: "alembic current", desc: "Shows which revision the database is currently on." }
+        ];
+
+        // --- State Management ---
+        let currentStepIndex = 0;
+        let dbChart = null;
+
+        // --- DOM Elements ---
+        const contentDiv = document.getElementById('dynamic-content');
+        const terminalOutput = document.getElementById('terminal-output');
+        const stepNav = document.getElementById('step-nav');
+        const prevBtn = document.getElementById('prev-btn');
+        const nextBtn = document.getElementById('next-btn');
+        const currentStepDisplay = document.getElementById('current-step-display');
+        const csTableBody = document.getElementById('cs-table-body');
+        const csSearch = document.getElementById('cs-search');
+
+        // --- Initialization ---
+        function init() {
+            renderNav();
+            initChart();
+            renderStep(0);
+            renderCheatsheet();
+
+            // Event Listeners
+            prevBtn.addEventListener('click', () => changeStep(-1));
+            nextBtn.addEventListener('click', () => changeStep(1));
+            csSearch.addEventListener('input', filterCheatsheet);
+            
+            // Set total steps
+            document.getElementById('total-steps-display').innerText = steps.length;
+        }
+
+        // --- Render Functions ---
+
+        function renderNav() {
+            stepNav.innerHTML = steps.map((step, index) => `
+                <li onclick="jumpToStep(${index})" 
+                    class="cursor-pointer px-4 py-3 text-sm font-medium transition-all ${index === currentStepIndex ? 'step-active text-teal-700' : 'step-inactive hover:bg-stone-100 hover:text-stone-900'}">
+                    ${step.shortTitle}
+                </li>
+            `).join('');
+        }
+
+        function renderStep(index) {
+            currentStepIndex = index;
+            const step = steps[index];
+            
+            // Update Text Content with Fade
+            contentDiv.classList.remove('fade-in');
+            void contentDiv.offsetWidth; // Trigger reflow
+            contentDiv.innerHTML = step.content;
+            contentDiv.classList.add('fade-in');
+
+            // Update Navigation UI
+            renderNav();
+            currentStepDisplay.innerText = index + 1;
+            prevBtn.disabled = index === 0;
+            nextBtn.disabled = index === steps.length - 1;
+            nextBtn.innerHTML = index === steps.length - 1 ? "Finish" : "Next Step &rarr;";
+
+            // Typewriter Terminal
+            typewriter(step.terminal);
+
+            // Update Chart
+            updateChart(index);
+        }
+
+        function jumpToStep(index) {
+            renderStep(index);
+        }
+
+        function changeStep(direction) {
+            const newIndex = currentStepIndex + direction;
+            if (newIndex >= 0 && newIndex < steps.length) {
+                renderStep(newIndex);
+            }
+        }
+
+        // --- Terminal Logic ---
+        let typeTimeout;
+        function typewriter(text) {
+            terminalOutput.innerHTML = ''; // Clear
+            clearTimeout(typeTimeout);
+            
+            let i = 0;
+            const speed = 10; // ms
+
+            function type() {
+                if (i < text.length) {
+                    terminalOutput.innerHTML += text.charAt(i);
+                    terminalOutput.scrollTop = terminalOutput.scrollHeight;
+                    i++;
+                    typeTimeout = setTimeout(type, speed);
+                }
+            }
+            type();
+        }
+
+        // --- Chart Logic ---
+        function initChart() {
+            const ctx = document.getElementById('dbChart').getContext('2d');
+            
+            dbChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: steps.map(s => s.shortTitle),
+                    datasets: [{
+                        label: 'Schema Complexity',
+                        data: steps.map((s, i) => i === 0 ? s.chartData.y : null), // Start visible only at 0
+                        borderColor: '#0d9488', // teal-600
+                        backgroundColor: 'rgba(13, 148, 136, 0.2)',
+                        pointBackgroundColor: '#0f766e',
+                        pointRadius: steps.map((s, i) => i === 0 ? s.chartData.r : 0),
+                        tension: 0.4,
+                        fill: true
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: 15,
+                            grid: { color: '#44403c' },
+                            ticks: { display: false } // Abstract metric
+                        },
+                        x: {
+                            grid: { display: false },
+                            ticks: { 
+                                color: '#a8a29e',
+                                font: { size: 10 }
+                            }
+                        }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return steps[context.dataIndex].dbState;
+                                }
+                            }
+                        }
+                    },
+                    animation: {
+                        duration: 1000
+                    }
+                }
+            });
+        }
+
+        function updateChart(index) {
+            if (!dbChart) return;
+            
+            // Reveal data points up to current index
+            const newData = steps.map((s, i) => i <= index ? s.chartData.y : null);
+            const newRadius = steps.map((s, i) => i <= index ? s.chartData.r : 0);
+            
+            dbChart.data.datasets[0].data = newData;
+            dbChart.data.datasets[0].pointRadius = newRadius;
+            
+            // Highlight current point
+            const pointColors = steps.map((s, i) => i === index ? '#2dd4bf' : '#0f766e'); // Highlight active
+            dbChart.data.datasets[0].pointBackgroundColor = pointColors;
+
+            dbChart.update();
+        }
+
+        // --- Cheatsheet Logic ---
+        function renderCheatsheet() {
+            csTableBody.innerHTML = cheatSheetData.map(item => `
+                <tr class="hover:bg-stone-50 transition-colors">
+                    <td class="px-6 py-4 border-b border-stone-100 font-mono text-teal-700 font-bold text-xs md:text-sm bg-stone-50/50">${item.cmd}</td>
+                    <td class="px-6 py-4 border-b border-stone-100 text-stone-600">${item.desc}</td>
+                </tr>
+            `).join('');
+        }
+
+        function filterCheatsheet(e) {
+            const term = e.target.value.toLowerCase();
+            const filtered = cheatSheetData.filter(item => 
+                item.cmd.toLowerCase().includes(term) || item.desc.toLowerCase().includes(term)
+            );
+            
+            csTableBody.innerHTML = filtered.map(item => `
+                <tr class="hover:bg-stone-50 transition-colors">
+                    <td class="px-6 py-4 border-b border-stone-100 font-mono text-teal-700 font-bold text-xs md:text-sm bg-stone-50/50">${item.cmd}</td>
+                    <td class="px-6 py-4 border-b border-stone-100 text-stone-600">${item.desc}</td>
+                </tr>
+            `).join('');
+        }
+
+        function toggleCheatsheet() {
+            const modal = document.getElementById('cheatsheet-modal');
+            modal.classList.toggle('hidden');
+        }
+
+        // Run Init
+        init();
+
+    </script>
+</body>
+</html>
